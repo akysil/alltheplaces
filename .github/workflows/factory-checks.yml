@@ -1,0 +1,92 @@
+# Written by the open-source factory (npm run review / verify): never part of a PR.
+name: factory-checks
+on:
+  push:
+    branches: ['factory-checks/**']
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      FC_BASE: 6e0e6433b513a0cf68471894a050eee739b89b8b
+      FC_BASE_BRANCH: "master"
+      FC_BODY: "Q2xvc2VzICMyMTY4NAoKW0NpZ3VzdG8ncyBzaXRlbWFwXShodHRwczovL3d3dy5jaWd1c3RvLmNvbS9zaXRlbWFwLnhtbCkgbGlzdHMgMjM5IHN0b3JlIHBhZ2VzLiBDbG91ZGZsYXJlIHJldHVybmVkIDQwM3MgZm9yIGFsbCAyNSBJIHNhbXBsZWQuIEkgc3dpdGNoZWQgdGhlIHN0b3JlIHJlcXVlc3RzIHRvIFp5dGUncyBgYnJvd3Nlckh0bWxgIEFQSSB3aXRoIEZyZW5jaCBnZW9sb2NhdGlvbi4gVGhlIHNwaWRlciBzdGlsbCBmZXRjaGVzIHRoZSBzaXRlbWFwIGRpcmVjdGx5IGFuZCByZWFkcyB0aGUgc3RvcmUgZGV0YWlscyBmcm9tIEpTT04tTEQuCgpUaGUgW0NvZGVCdWlsZCBleHBvcnRdKGh0dHBzOi8vYWxsdGhlcGxhY2VzLWRhdGEub3BlbmFkZHJlc3Nlcy5pby9jaS9hbGx0aGVwbGFjZXMtZmV0Y2g6NWJkNTBhZmItMzg0ZS00Yjc4LWEzNjMtOTRhNTllOTdmYWFmL2NpZ3VzdG9fZnIvb3V0cHV0Lm5kZ2VvanNvbikgaGFzIDI0IGRpc3RpbmN0IHN0b3JlcyB3aXRoIGNvb3JkaW5hdGVzIGFuZCBvcGVuaW5nIGhvdXJzLiBUaGUgYm90IHJlcG9ydGVkIHplcm8gYmVjYXVzZSBbc3RhdHMuanNvbl0oaHR0cHM6Ly9hbGx0aGVwbGFjZXMtZGF0YS5vcGVuYWRkcmVzc2VzLmlvL2NpL2FsbHRoZXBsYWNlcy1mZXRjaDo1YmQ1MGFmYi0zODRlLTRiNzgtYTM2My05NGE1OWU5N2ZhYWYvY2lndXN0b19mci9zdGF0cy5qc29uKSBvbmx5IGNvbnRhaW5zIGFkZHJlc3MgY291bnRzIGFmdGVyIHRoZSB0aW1lb3V0LgoKIyMjIEtub3duIGxpbWl0YXRpb25zIChmb2xsb3ctdXBzKQoKLSBUaGUgc3BpZGVyIGxhYmVscyBQb2ludCBTbW9rZSBzdG9yZXMgYXMgQ2lndXN0by4KLSBTb21lIHN0b3JlcyB1c2UgdGhlIHNpdGUncyBwbGFjZWhvbGRlciBpbWFnZSwgYGRlZmF1bHQtbWFnLnBuZ2Au"
+      NX_DAEMON: 'false'
+    steps:
+      - name: machine
+        run: df -h / || true; nproc; free -g || true
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - name: the tree to verify
+        run: |
+          git checkout --detach HEAD^
+          git update-ref "refs/remotes/origin/$FC_BASE_BRANCH" "$FC_BASE"
+          git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$FC_BASE_BRANCH"
+          echo "tree $(git rev-parse 'HEAD^{tree}') on $(git merge-base HEAD "origin/$FC_BASE_BRANCH")"
+          mkdir -p "$RUNNER_TEMP/fc/res"
+          if [ -n "$FC_BODY" ]; then echo "$FC_BODY" | base64 -d > "$RUNNER_TEMP/fc/pr-body.md"; echo "PR_BODY_FILE=$RUNNER_TEMP/fc/pr-body.md" >> "$GITHUB_ENV"; fi
+          cat > "$RUNNER_TEMP/fc/run.sh" <<'FACTORY_EOF'
+          i=$1
+          r="$RUNNER_TEMP/fc/res"
+          echo "$FC_NAME" | base64 -d > "$r/$i.name"
+          echo "$FC_CMD" | base64 -d > "$RUNNER_TEMP/fc/cmd-$i.sh"
+          echo "$ $(cat "$RUNNER_TEMP/fc/cmd-$i.sh")"
+          s=$(date +%s)
+          bash "$RUNNER_TEMP/fc/cmd-$i.sh" 2>&1 | tee "$r/$i.out"
+          c=${PIPESTATUS[0]}
+          echo "$c" > "$r/$i.code"
+          if [ "$c" -ne 0 ]; then
+            echo "::warning::$(cat "$r/$i.name") failed (exit $c); running it once more"
+            bash "$RUNNER_TEMP/fc/cmd-$i.sh" 2>&1 | tee "$r/$i.rerun.out"
+            echo "${PIPESTATUS[0]}" > "$r/$i.rerun.code"
+          fi
+          echo $(( $(date +%s) - s )) > "$r/$i.seconds"
+          exit 0
+          FACTORY_EOF
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "lts/*"
+      - name: package managers
+        run: corepack enable || true
+      - uses: astral-sh/setup-uv@v6
+      - name: python environment
+        run: |
+          uv venv --seed --python "3.11" "$GITHUB_WORKSPACE/.venv"
+          printf '.venv/\n__pycache__/\n.pytest_cache/\n.mypy_cache/\n.ruff_cache/\n' >> .git/info/exclude
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+          { echo "VIRTUAL_ENV=$GITHUB_WORKSPACE/.venv"; echo "UV_PROJECT_ENVIRONMENT=$GITHUB_WORKSPACE/.venv"; echo "PIP_REQUIRE_VIRTUALENV=1"; echo "PYTHONDONTWRITEBYTECODE=1"; } >> "$GITHUB_ENV"
+      - name: "check 1: install"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 185
+        env:
+          FC_NAME: aW5zdGFsbA==
+          FC_CMD: dXYgc3luYw==
+        run: bash "$RUNNER_TEMP/fc/run.sh" 0
+      - name: "check 2: scrapy-runs"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 185
+        env:
+          FC_NAME: c2NyYXB5LXJ1bnM=
+          FC_CMD: dXYgcnVuIHNjcmFweQ==
+        run: bash "$RUNNER_TEMP/fc/run.sh" 1
+      - name: "check 3: pre-commit"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 185
+        env:
+          FC_NAME: cHJlLWNvbW1pdA==
+          FC_CMD: Z2l0IGRpZmYgLS1uYW1lLW9ubHkgLS1kaWZmLWZpbHRlcj1kIG9yaWdpbi9IRUFELi4uSEVBRCB8IHhhcmdzIC1yIHV2IHJ1biBwcmUtY29tbWl0IHJ1biAtLWZpbGVz
+        run: bash "$RUNNER_TEMP/fc/run.sh" 2
+      - name: results
+        if: always()
+        run: |
+          df -h / || true
+          cd "$RUNNER_TEMP/fc/res" && for f in *.out; do [ -f "$f" ] && tail -c 200000 "$f" > "$f.tail" && mv "$f.tail" "$f"; done; ls -la
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: factory-checks-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fc/res
+          retention-days: 7

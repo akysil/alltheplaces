@@ -1,0 +1,92 @@
+# Written by the open-source factory (npm run review / verify): never part of a PR.
+name: factory-checks
+on:
+  push:
+    branches: ['factory-checks/**']
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      FC_BASE: 6e0e6433b513a0cf68471894a050eee739b89b8b
+      FC_BASE_BRANCH: "master"
+      FC_BODY: "U3RvcmVtYXBwZXIgcmV0dXJucyBicmFuZCBob21lcGFnZXMgYW5kIGNvdW50cnkgbGFuZGluZyBwYWdlcyBpbiB0aGUgc3RvcmUgVVJMIGZpZWxkLiBJIGRyb3BwZWQgdGhlc2UgZnJvbSBgd2Vic2l0ZWAgYW5kIGtlcHQgdGhlIGNvdW50cnkgbG9va3VwIGZyb20gdGhlIFVSTCBzbyBzdG9yZXMgbmVhciBib3JkZXJzIGtlZXAgdGhlaXIgZXhpc3RpbmcgY291bnRyeSBjb2Rlcy4KCkkgY29tcGFyZWQgYm90aCBjcmF3bHMuIEFsbCAxLDAzNyBsb2NhdGlvbnMgbWF0Y2hlZCBhcGFydCBmcm9tIHRoZSA5ODkgcmVtb3ZlZCB3ZWJzaXRlcy4gVGhlIHRocmVlIGRyb3AtYXR0cmlidXRlcyBwaXBlbGluZSB0ZXN0cyBwYXNzZWQuIEEgc2VwYXJhdGUgYHR5YCBjaGVjayByZXBvcnRlZCB0aGUgc2FtZSBvcGVuaW5nLWhvdXJzIHdhcm5pbmcgb24gbWFzdGVyLgoKQ2xvc2VzICMyMjU0Nw=="
+      NX_DAEMON: 'false'
+    steps:
+      - name: machine
+        run: df -h / || true; nproc; free -g || true
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - name: the tree to verify
+        run: |
+          git checkout --detach HEAD^
+          git update-ref "refs/remotes/origin/$FC_BASE_BRANCH" "$FC_BASE"
+          git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$FC_BASE_BRANCH"
+          echo "tree $(git rev-parse 'HEAD^{tree}') on $(git merge-base HEAD "origin/$FC_BASE_BRANCH")"
+          mkdir -p "$RUNNER_TEMP/fc/res"
+          if [ -n "$FC_BODY" ]; then echo "$FC_BODY" | base64 -d > "$RUNNER_TEMP/fc/pr-body.md"; echo "PR_BODY_FILE=$RUNNER_TEMP/fc/pr-body.md" >> "$GITHUB_ENV"; fi
+          cat > "$RUNNER_TEMP/fc/run.sh" <<'FACTORY_EOF'
+          i=$1
+          r="$RUNNER_TEMP/fc/res"
+          echo "$FC_NAME" | base64 -d > "$r/$i.name"
+          echo "$FC_CMD" | base64 -d > "$RUNNER_TEMP/fc/cmd-$i.sh"
+          echo "$ $(cat "$RUNNER_TEMP/fc/cmd-$i.sh")"
+          s=$(date +%s)
+          bash "$RUNNER_TEMP/fc/cmd-$i.sh" 2>&1 | tee "$r/$i.out"
+          c=${PIPESTATUS[0]}
+          echo "$c" > "$r/$i.code"
+          if [ "$c" -ne 0 ]; then
+            echo "::warning::$(cat "$r/$i.name") failed (exit $c); running it once more"
+            bash "$RUNNER_TEMP/fc/cmd-$i.sh" 2>&1 | tee "$r/$i.rerun.out"
+            echo "${PIPESTATUS[0]}" > "$r/$i.rerun.code"
+          fi
+          echo $(( $(date +%s) - s )) > "$r/$i.seconds"
+          exit 0
+          FACTORY_EOF
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "lts/*"
+      - name: package managers
+        run: corepack enable || true
+      - uses: astral-sh/setup-uv@v6
+      - name: python environment
+        run: |
+          uv venv --seed --python "3.11" "$GITHUB_WORKSPACE/.venv"
+          printf '.venv/\n__pycache__/\n.pytest_cache/\n.mypy_cache/\n.ruff_cache/\n' >> .git/info/exclude
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+          { echo "VIRTUAL_ENV=$GITHUB_WORKSPACE/.venv"; echo "UV_PROJECT_ENVIRONMENT=$GITHUB_WORKSPACE/.venv"; echo "PIP_REQUIRE_VIRTUALENV=1"; echo "PYTHONDONTWRITEBYTECODE=1"; } >> "$GITHUB_ENV"
+      - name: "check 1: install"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 185
+        env:
+          FC_NAME: aW5zdGFsbA==
+          FC_CMD: dXYgc3luYw==
+        run: bash "$RUNNER_TEMP/fc/run.sh" 0
+      - name: "check 2: scrapy-runs"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 185
+        env:
+          FC_NAME: c2NyYXB5LXJ1bnM=
+          FC_CMD: dXYgcnVuIHNjcmFweQ==
+        run: bash "$RUNNER_TEMP/fc/run.sh" 1
+      - name: "check 3: pre-commit"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 185
+        env:
+          FC_NAME: cHJlLWNvbW1pdA==
+          FC_CMD: Z2l0IGRpZmYgLS1uYW1lLW9ubHkgLS1kaWZmLWZpbHRlcj1kIG9yaWdpbi9IRUFELi4uSEVBRCB8IHhhcmdzIC1yIHV2IHJ1biBwcmUtY29tbWl0IHJ1biAtLWZpbGVz
+        run: bash "$RUNNER_TEMP/fc/run.sh" 2
+      - name: results
+        if: always()
+        run: |
+          df -h / || true
+          cd "$RUNNER_TEMP/fc/res" && for f in *.out; do [ -f "$f" ] && tail -c 200000 "$f" > "$f.tail" && mv "$f.tail" "$f"; done; ls -la
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: factory-checks-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fc/res
+          retention-days: 7
